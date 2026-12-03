@@ -662,6 +662,65 @@ function collectionModal(c) {
   });
 }
 
+// ----- Зіставлення списку імен (напр. скопійованого з Excel) з учасниками -----
+// Латинські літери, схожі на кириличні, — частий «сюрприз» у таблицях
+const LAT = { a: "а", c: "с", e: "е", i: "і", o: "о", p: "р", x: "х", y: "у", k: "к", m: "м", t: "т", h: "н", b: "в" };
+function nameTokens(text) {
+  return text.toLowerCase().replace(/[’ʼ`´‘]/g, "'").replace(/ё/g, "е").replace(/[aceiopxykmthb]/g, (ch) => LAT[ch])
+    .replace(/[^\p{L}\d'\-]+/gu, " ").split(" ").map((w) => w.replace(/^[-']+|[-']+$/g, "")).filter(Boolean);
+}
+function editDist1(a, b) { // відстань Левенштейна ≤ 1
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, diff = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++diff > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return diff + (a.length - i) + (b.length - j) <= 1;
+}
+const wordMatch = (w, t) => w === t || (w.length >= 5 && t.length >= 5 && (t.startsWith(w) || w.startsWith(t) || editDist1(w, t)));
+function matchNames(text, people) {
+  const idx = people.map((p) => ({ p, toks: nameTokens(p.name) }));
+  const found = [], ambiguous = [], missing = [], seen = new Set();
+  for (const raw of text.split(/\r?\n/)) {
+    // Стовпчики (таб, ;) склеюємо; номер рядка, суми, телефони, дати — відкидаємо
+    const toks = nameTokens(raw.replace(/^\s*\d+[.)]\s*/, "")).filter((w) => !/^\d[\d\-]*$/.test(w));
+    if (!toks.length) continue;
+    const line = raw.replace(/\t/g, " ").replace(/\s+/g, " ").trim();
+    const words = toks.filter((w) => w.length > 1), inits = toks.filter((w) => w.length === 1);
+    const score = (x) => {
+      const used = new Set();
+      for (const w of words) {
+        const k = x.toks.findIndex((t, n) => !used.has(n) && wordMatch(w, t));
+        if (k < 0) return 0; used.add(k);
+      }
+      for (const ch of inits) {
+        const k = x.toks.findIndex((t, n) => !used.has(n) && t[0] === ch);
+        if (k < 0) return 0; used.add(k);
+      }
+      return words.length ? used.size + words.filter((w) => x.toks.includes(w)).length : 0; // точні збіги важать більше
+    };
+    let cands = idx.map((x) => ({ p: x.p, s: score(x) })).filter((c) => c.s > 0).sort((a, b) => b.s - a.s);
+    if (cands.length > 1 && cands[0].s > cands[1].s) cands = [cands[0]];
+    if (!cands.length) {
+      // Підказки: збіглося хоча б одне довге слово (напр. прізвище з іншим ім'ям); короткі імена на кшталт «Іван» не рахуємо
+      const sugg = idx.filter((x) => words.some((w) => w.length >= 5 && x.toks.some((t) => wordMatch(w, t)))).map((x) => ({ p: x.p }));
+      if (sugg.length && sugg.length <= 8) ambiguous.push({ line, cands: sugg.map((c) => c.p).sort(byName) });
+      else missing.push(line);
+    } else if (cands.length === 1) {
+      if (!seen.has(cands[0].p.id)) { seen.add(cands[0].p.id); found.push({ line, p: cands[0].p }); }
+    } else ambiguous.push({ line, cands: cands.map((c) => c.p).sort(byName) });
+  }
+  // Якщо з кількох кандидатів інших уже знайдено іншими рядками — лишається один, і він наш
+  for (const a of [...ambiguous]) {
+    const rest = a.cands.filter((p) => !seen.has(p.id));
+    if (rest.length === 1 && a.cands.length > 1) { seen.add(rest[0].id); found.push({ line: a.line, p: rest[0] }); ambiguous.splice(ambiguous.indexOf(a), 1); }
+    else if (rest.length) a.cands = rest;
+  }
+  return { found, ambiguous, missing };
+}
+
 // Створення / редагування збору зі списком учасників
 function collectionEditModal(c) {
   const picked = new Set(c?.personIds || []);
@@ -690,8 +749,9 @@ function collectionEditModal(c) {
         <button type="button" class="btn ghost small" data-pick="paste">Вставити список імен</button>
       </div>
       <div id="cePaste" class="hidden form">
-        <textarea id="cePasteText" rows="5" placeholder="Кожне ім'я з нового рядка"></textarea>
-        <div class="tools"><button type="button" class="btn ghost small" id="cePasteApply">Позначити знайдених</button><span id="cePasteRes" class="muted small-text"></span></div>
+        <textarea id="cePasteText" rows="5" placeholder="Скопіюйте стовпчик(и) з Excel і вставте сюди. Можна прізвище, ім'я, позивний або ініціали — у будь-якому порядку; номери, суми й телефони ігноруються."></textarea>
+        <div class="tools"><button type="button" class="btn ghost small" id="cePasteApply">Позначити знайдених</button></div>
+        <div id="cePasteRes" class="small-text"></div>
       </div>
       <input type="search" id="ceSearch" placeholder="Пошук учасника">
       <div class="plist" id="ceList"></div>`,
@@ -732,12 +792,22 @@ function collectionEditModal(c) {
     draw();
   });
   $("#cePasteApply").addEventListener("click", () => {
-    const norm = (x) => x.toLowerCase().replace(/\s+/g, " ").trim();
-    const idx = new Map(db.people.map((p) => [norm(p.name), p]));
-    const lines = $("#cePasteText").value.split("\n").map((l) => l.split(/[,;\t]/)[0]).map(norm).filter(Boolean);
-    const miss = [];
-    for (const l of lines) { const p = idx.get(l); p ? picked.add(p.id) : miss.push(l); }
-    $("#cePasteRes").textContent = `Знайдено: ${lines.length - miss.length}` + (miss.length ? `. Не знайдено: ${miss.join(", ")}` : "");
+    const r = matchNames($("#cePasteText").value, db.people.filter((p) => p.active || picked.has(p.id)));
+    r.found.forEach(({ p }) => picked.add(p.id));
+    const opt = (p) => `<option value="${p.id}">${esc(p.name)}</option>`;
+    $("#cePasteRes").innerHTML =
+      `<div class="pm-sum">Знайдено й позначено: <b>${r.found.length}</b>` +
+      (r.ambiguous.length ? ` · уточніть: <b>${r.ambiguous.length}</b>` : "") + (r.missing.length ? ` · не знайдено: <b>${r.missing.length}</b>` : "") + `</div>` +
+      (r.ambiguous.length ? `<div class="pm-list">${r.ambiguous.map((a) => `<label class="pm-row"><span>${esc(a.line)}</span>
+        <select data-amb>${`<option value="">— кого саме? —</option>`}${a.cands.map(opt).join("")}</select></label>`).join("")}</div>` : "") +
+      (r.missing.length ? `<div class="pm-miss">Не знайдено: ${r.missing.map(esc).join("; ")}</div>` : "");
+    draw();
+  });
+  $("#cePasteRes").addEventListener("change", (e) => {
+    if (!e.target.matches("[data-amb]")) return;
+    const prev = e.target.dataset.prev; if (prev) picked.delete(prev);
+    if (e.target.value) picked.add(e.target.value);
+    e.target.dataset.prev = e.target.value;
     draw();
   });
   draw();

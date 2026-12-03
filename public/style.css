@@ -125,6 +125,14 @@ dialog::backdrop { background: rgba(10, 15, 20, .45); }
 
 .added { margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--pos); background: color-mix(in srgb, var(--pos) 12%, transparent); }
 
+/* Зіставлення вставленого списку */
+.pm-sum { margin-bottom: 6px; }
+.pm-list { display: grid; gap: 6px; margin-bottom: 6px; }
+.pm-row { display: grid !important; grid-template-columns: 1fr 1.3fr; gap: 8px; align-items: center; font-weight: 400 !important; color: var(--text) !important; }
+.pm-row select { padding: 5px 8px; }
+.pm-miss { color: var(--neg); }
+@media (max-width: 520px) { .pm-row { grid-template-columns: 1fr; } }
+
 /* Звірка */
 section[data-view="recon"] .filters { grid-template-columns: 2fr 1fr 1fr 1fr 1fr; }
 .recon-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
