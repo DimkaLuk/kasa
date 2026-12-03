@@ -279,14 +279,22 @@ function renderOverview() {
 }
 
 // Спільний фільтр для «Операцій» і «Звірки»
+// Пошук: спершу звичайний збіг тексту, інакше — кожне слово запиту є початком (або майже) якогось слова,
+// незалежно від порядку, регістру, апострофів, подвійних пробілів і латинських «двійників» літер
+function textHas(hay, q) {
+  if (!q) return true;
+  if (hay.toLowerCase().includes(q.toLowerCase())) return true;
+  const hs = nameTokens(hay), qs = nameTokens(q);
+  return qs.length > 0 && qs.every((w) => hs.some((t) => t.startsWith(w) || wordMatch(w, t)));
+}
 function matchTx(t, { q, type, from, to }) {
   if (type && t.type !== type) return false;
   if (from && t.date < from) return false;
   if (to && t.date > to) return false;
   if (q) {
     const hay = [personById(t.personId)?.name, t.comment, t.category, collById(t.collectionId)?.title,
-      t.transferId ? walletName(t.peerWallet || "") : "", String(t.amount), fmtDate(t.date)].join(" ").toLowerCase();
-    if (!hay.includes(q)) return false;
+      t.transferId ? walletName(t.peerWallet || "") : "", String(t.amount), fmtDate(t.date)].join(" ");
+    if (!textHas(hay, q)) return false;
   }
   return true;
 }
@@ -324,7 +332,7 @@ function filteredPeople(stats) {
       if (f === "active" && !p.active) return false;
       if (f === "inactive" && p.active) return false;
       if (f === "unpaid" && (!p.active || isPaid(stats[p.id]))) return false;
-      if (q && !(p.name + " " + p.phone + " " + p.note).toLowerCase().includes(q)) return false;
+      if (q && !textHas(p.name + " " + p.phone + " " + p.note, q)) return false;
       return true;
     })
     .sort((a, b) => a.name.localeCompare(b.name, "uk"));
@@ -765,7 +773,7 @@ function collectionEditModal(c) {
   });
   const draw = () => {
     const q = $("#ceSearch").value.trim().toLowerCase();
-    $("#ceList").innerHTML = people.filter((p) => !q || p.name.toLowerCase().includes(q))
+    $("#ceList").innerHTML = people.filter((p) => textHas(p.name, q))
       .map((p) => `<label class="prow pick"><input type="checkbox" data-pid="${p.id}" ${picked.has(p.id) ? "checked" : ""}><span class="nm">${esc(p.name)}</span></label>`).join("") || `<div class="empty">Нікого</div>`;
     $("#ceCount").textContent = picked.size;
   };
@@ -858,7 +866,7 @@ function groupModal(presetColl = "") {
     } else {
       rows = db.people.filter((p) => p.active).sort(byName).map((p) => ({ p, note: "", debt: 0 }));
     }
-    rows = rows.filter((r) => !q || r.p.name.toLowerCase().includes(q));
+    rows = rows.filter((r) => textHas(r.p.name, q));
     $("#gList").innerHTML = rows.map((r) => `<div class="prow"><span class="nm">${esc(r.p.name)}${r.note ? `<small>${esc(r.note)}</small>` : ""}</span>
       <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="${r.debt ? r.debt : "0"}" data-pid="${r.p.id}" data-debt="${r.debt}" value="${esc(amounts.get(r.p.id) || "")}"></div>`).join("")
       || `<div class="empty">${c ? "Усі у цьому зборі вже внесли" : "Немає активних учасників"}</div>`;
